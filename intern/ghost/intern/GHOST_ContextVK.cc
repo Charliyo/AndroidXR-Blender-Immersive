@@ -39,6 +39,7 @@
 #ifdef __ANDROID__
 #  include "GHOST_AndroidMemoryTier.hh"
 #  include <android/log.h>
+#  include <android/native_window.h>
 #endif
 
 #include "vulkan/vk_ghost_api.hh"
@@ -1007,6 +1008,11 @@ GHOST_ContextVK::GHOST_ContextVK(const GHOST_ContextParams &context_params,
       use_hdr_swapchain_(false)
 {
   frame_data_.reserve(6);
+#ifdef __ANDROID__
+  if (native_window_ != nullptr) {
+    ANativeWindow_acquire(native_window_);
+  }
+#endif
 }
 
 GHOST_ContextVK::~GHOST_ContextVK()
@@ -1019,6 +1025,16 @@ GHOST_ContextVK::~GHOST_ContextVK()
         surface_ = VK_NULL_HANDLE;
       }
       vulkan_instance.reset();
+#ifdef __ANDROID__
+      if (surface_native_window_ != nullptr) {
+        ANativeWindow_release(surface_native_window_);
+        surface_native_window_ = nullptr;
+      }
+      if (native_window_ != nullptr) {
+        ANativeWindow_release(native_window_);
+        native_window_ = nullptr;
+      }
+#endif
       return;
     }
 
@@ -1042,6 +1058,16 @@ GHOST_ContextVK::~GHOST_ContextVK()
       vulkan_instance.reset();
     }
   }
+#ifdef __ANDROID__
+  if (surface_native_window_ != nullptr) {
+    ANativeWindow_release(surface_native_window_);
+    surface_native_window_ = nullptr;
+  }
+  if (native_window_ != nullptr) {
+    ANativeWindow_release(native_window_);
+    native_window_ = nullptr;
+  }
+#endif
 }
 
 GHOST_TSuccess GHOST_ContextVK::swapBufferAcquire()
@@ -1050,6 +1076,10 @@ GHOST_TSuccess GHOST_ContextVK::swapBufferAcquire()
     assert(false);
     return GHOST_kFailure;
   }
+
+#ifdef __ANDROID__
+  swapchain_acquire_skipped_ = false;
+#endif
 
   GHOST_DeviceVK &device_vk = vulkan_instance->device.value();
   VkDevice vk_device = device_vk.vk_device;
@@ -1080,8 +1110,33 @@ GHOST_TSuccess GHOST_ContextVK::swapBufferAcquire()
    * still happen in parallel, but acquiring needs can only happen when the frame acquire semaphore
    * has been signaled and waited for. */
   if (submission_frame_data.submission_fence) {
+#ifdef __ANDROID__
+    constexpr uint64_t kAndroidFenceTimeoutNs = 500000000ULL; /* 500 ms */
+    const VkResult fence_result = device_vk.functions.vkWaitForFences(
+        vk_device, 1, &submission_frame_data.submission_fence, true, kAndroidFenceTimeoutNs);
+    if (fence_result == VK_TIMEOUT) {
+      CLOG_WARN(&LOG,
+                "Vulkan: timed out waiting for submission fence on Android; skipping frame.");
+      swapchain_acquire_skipped_ = true;
+      return GHOST_kSuccess;
+    }
+    if (fence_result == VK_ERROR_DEVICE_LOST) {
+      CLOG_ERROR(&LOG, "Vulkan: device lost while waiting for submission fence.");
+      swapchain_ = VK_NULL_HANDLE;
+      swapchain_acquire_skipped_ = true;
+      return GHOST_kFailure;
+    }
+    if (fence_result != VK_SUCCESS) {
+      CLOG_WARN(&LOG,
+                "Vulkan: vkWaitForFences returned %s on Android; skipping frame.",
+                blender::gpu::to_string(fence_result));
+      swapchain_acquire_skipped_ = true;
+      return GHOST_kSuccess;
+    }
+#else
     device_vk.functions.vkWaitForFences(
         vk_device, 1, &submission_frame_data.submission_fence, true, UINT64_MAX);
+#endif
   }
   for (VkSwapchainKHR swapchain : submission_frame_data.discard_pile.swapchains) {
     this->destroySwapchainPresentFences(swapchain);
@@ -1127,6 +1182,59 @@ GHOST_TSuccess GHOST_ContextVK::swapBufferAcquire()
      * swapchain image. Other do it when calling vkQueuePresent. */
     /* Not SUBOPTIMAL: that image is acquired and usable, so re-acquiring would leak it.
      * Requesting an IDENTITY preTransform on a rotated display makes it permanent. */
+#ifdef __ANDROID__
+    constexpr uint64_t kAndroidAcquireTimeoutNs = 100000000ULL; /* 100 ms */
+    constexpr int kMaxAcquireAttempts = 2;
+    VkResult acquire_result = VK_ERROR_OUT_OF_DATE_KHR;
+    int attempts = 0;
+    while (swapchain_ != VK_NULL_HANDLE && acquire_result == VK_ERROR_OUT_OF_DATE_KHR &&
+           attempts < kMaxAcquireAttempts)
+    {
+      attempts++;
+      acquire_result = device_vk.functions.vkAcquireNextImageKHR(
+          vk_device,
+          swapchain_,
+          kAndroidAcquireTimeoutNs,
+          submission_frame_data.acquire_semaphore,
+          VK_NULL_HANDLE,
+          &image_index);
+      if (acquire_result == VK_ERROR_OUT_OF_DATE_KHR) {
+        recreateSwapchain(use_hdr_swapchain);
+      }
+      else if (acquire_result == VK_ERROR_SURFACE_LOST_KHR) {
+        CLOG_WARN(&LOG, "Vulkan: surface lost during vkAcquireNextImageKHR; scheduling recreate.");
+        android_surface_dirty_ = true;
+        swapchain_acquire_skipped_ = true;
+        break;
+      }
+      else if (acquire_result == VK_ERROR_DEVICE_LOST) {
+        CLOG_ERROR(&LOG, "Vulkan: device lost during vkAcquireNextImageKHR.");
+        swapchain_ = VK_NULL_HANDLE;
+        swapchain_acquire_skipped_ = true;
+        return GHOST_kFailure;
+      }
+      else if (acquire_result == VK_TIMEOUT || acquire_result == VK_NOT_READY) {
+        CLOG_WARN(&LOG,
+                  "Vulkan: vkAcquireNextImageKHR returned %s on Android; skipping frame.",
+                  blender::gpu::to_string(acquire_result));
+        swapchain_acquire_skipped_ = true;
+        break;
+      }
+      else if (acquire_result != VK_SUCCESS && acquire_result != VK_SUBOPTIMAL_KHR) {
+        CLOG_ERROR(&LOG,
+                   "Vulkan: vkAcquireNextImageKHR failed with %s on Android; skipping frame.",
+                   blender::gpu::to_string(acquire_result));
+        swapchain_acquire_skipped_ = true;
+        break;
+      }
+    }
+    if (acquire_result == VK_ERROR_OUT_OF_DATE_KHR && swapchain_ != VK_NULL_HANDLE) {
+      CLOG_WARN(&LOG,
+                "Vulkan: swapchain stayed out of date after %d attempts; skipping frame.",
+                attempts);
+      swapchain_acquire_skipped_ = true;
+    }
+#else
     VkResult acquire_result = VK_ERROR_OUT_OF_DATE_KHR;
     while (swapchain_ != VK_NULL_HANDLE && acquire_result == VK_ERROR_OUT_OF_DATE_KHR) {
       acquire_result = device_vk.functions.vkAcquireNextImageKHR(
@@ -1140,7 +1248,14 @@ GHOST_TSuccess GHOST_ContextVK::swapBufferAcquire()
         recreateSwapchain(use_hdr_swapchain);
       }
     }
+#endif
   }
+
+#ifdef __ANDROID__
+  if (swapchain_acquire_skipped_) {
+    return GHOST_kSuccess;
+  }
+#endif
 
   /* Acquired callback is also called when there is no swapchain.
    *
@@ -1217,6 +1332,17 @@ GHOST_TSuccess GHOST_ContextVK::swapBufferRelease()
     }
     return GHOST_kSuccess;
   }
+
+#ifdef __ANDROID__
+  if (swapchain_acquire_skipped_ || !acquired_swapchain_image_index_.has_value()) {
+    swapchain_acquire_skipped_ = false;
+    GHOST_VulkanSwapChainData swap_chain_data = {};
+    if (swap_buffer_draw_callback_) {
+      swap_buffer_draw_callback_(&swap_chain_data, true);
+    }
+    return GHOST_kSuccess;
+  }
+#endif
 
   if (!acquired_swapchain_image_index_.has_value()) {
     assert(false);
@@ -1450,8 +1576,9 @@ static GHOST_TSuccess selectPresentMode(const GHOST_TVSyncModes vsync,
    * When low latency is required (paint cursor) we should select mailbox, otherwise we can do FIFO
    * to reduce CPU/GPU usage. */
 #ifdef __ANDROID__
-  /* MAILBOX needs a third full-screen swapchain image; skip it only where memory is tight. */
-  const bool prefer_double_buffering = GHOST_android_is_low_memory_device();
+  /* MAILBOX needs a third full-screen swapchain image and can contend with XR compositors;
+   * prefer vsync-paced FIFO on low-memory and Android XR devices. */
+  const bool prefer_double_buffering = GHOST_android_prefer_fifo_present();
 #else
   const bool prefer_double_buffering = false;
 #endif
@@ -2028,6 +2155,10 @@ GHOST_TSuccess GHOST_ContextVK::initializeDrawingContext()
     info.window = native_window_;
     VK_CHECK(volk::vkCreateAndroidSurfaceKHR(instance_vk.vk_instance, &info, nullptr, &surface_),
              GHOST_kFailure);
+    surface_native_window_ = native_window_;
+    if (surface_native_window_ != nullptr) {
+      ANativeWindow_acquire(surface_native_window_);
+    }
 #else
     switch (platform_) {
 #  ifdef WITH_GHOST_X11
@@ -2192,6 +2323,12 @@ GHOST_TSuccess GHOST_ContextVK::setAndroidNativeWindow(ANativeWindow *native_win
                       "setAndroidNativeWindow old=%p new=%p",
                       (void *)native_window_,
                       (void *)native_window);
+  if (native_window != nullptr) {
+    ANativeWindow_acquire(native_window);
+  }
+  if (native_window_ != nullptr) {
+    ANativeWindow_release(native_window_);
+  }
   native_window_ = native_window;
   android_surface_dirty_ = true;
   return GHOST_kSuccess;
@@ -2232,10 +2369,29 @@ void GHOST_ContextVK::applyAndroidSurfaceChange()
     volk::vkDestroySurfaceKHR(instance_vk.vk_instance, surface_, nullptr);
     surface_ = VK_NULL_HANDLE;
   }
+  if (surface_native_window_ != nullptr) {
+    ANativeWindow_release(surface_native_window_);
+    surface_native_window_ = nullptr;
+  }
 
   /* Window torn down (backgrounded): leave the surface null; the swapchain is
    * rebuilt when a new window arrives. */
   if (native_window_ == nullptr) {
+    return;
+  }
+
+  const int32_t win_width = ANativeWindow_getWidth(native_window_);
+  const int32_t win_height = ANativeWindow_getHeight(native_window_);
+  if (win_width <= 0 || win_height <= 0) {
+    __android_log_print(ANDROID_LOG_WARN,
+                        "blender-surface",
+                        "applyAndroidSurfaceChange deferring surface creation for %dx%d window=%p",
+                        win_width,
+                        win_height,
+                        (void *)native_window_);
+    android_surface_dirty_ = true;
+    render_extent_ = {0, 0};
+    render_extent_min_ = {0, 0};
     return;
   }
 
@@ -2248,6 +2404,8 @@ void GHOST_ContextVK::applyAndroidSurfaceChange()
     surface_ = VK_NULL_HANDLE;
     return;
   }
+  surface_native_window_ = native_window_;
+  ANativeWindow_acquire(surface_native_window_);
 
   /* Force swapBufferAcquire to rebuild the swapchain for the new surface. */
   render_extent_ = {0, 0};

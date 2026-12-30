@@ -185,6 +185,8 @@ class GHOST_ContextVK : public GHOST_Context {
   /** Applied at the swap boundary (render thread) when the window was replaced. */
   void applyAndroidSurfaceChange();
   bool android_surface_dirty_ = false;
+  ANativeWindow *surface_native_window_ = nullptr;
+  bool swapchain_acquire_skipped_ = false;
 
  public:
 #endif

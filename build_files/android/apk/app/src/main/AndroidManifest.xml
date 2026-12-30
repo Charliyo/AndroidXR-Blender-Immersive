@@ -3,8 +3,8 @@
      SPDX-License-Identifier: GPL-2.0-or-later -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.blender.blender"
-    android:versionCode="5030101"
-    android:versionName="5.3.1 (S24 Ultra)">
+    android:versionCode="5030102"
+    android:versionName="5.3.1-xr1">
 
     <!-- Vulkan is used at runtime; not required so it installs on emulators too. -->
     <uses-feature android:name="android.hardware.vulkan.version"
@@ -31,29 +31,21 @@
         android:extractNativeLibs="true"
         android:largeHeap="true">
 
-        <!-- BlenderActivity extends NativeActivity; loads libblender.so and
-             bridges soft-keyboard IME text to native.
-
-             screenOrientation="user" follows the device's own rotation setting,
-             so the app turns when the user lets it and stays put when they have
-             rotation locked. orientation and screenSize are in configChanges,
-             which keeps the activity from being recreated on every turn: the
-             surface is resized under it instead, and GHOST rebuilds the Vulkan
-             swapchain from APP_CMD_WINDOW_RESIZED.
-
-             launchMode="singleTask" is not cosmetic: this is a NativeActivity, and a
-             second instance in the same process would run ANativeActivity_onCreate
-             again, starting a second android_main and a second Blender init on top of
-             the first. It makes a tapped .blend arrive at onNewIntent in the running
-             instance instead. -->
+        <!-- BlenderBootstrapActivity is the lightweight launcher entry point.
+             It extracts blender_runtime.zip on a background thread before loading
+             libblender.so so Android XR does not ANR on first launch. -->
         <activity
-            android:name="org.blender.blender.BlenderActivity"
+            android:name="org.blender.blender.BlenderBootstrapActivity"
             android:label="Blender"
             android:launchMode="singleTask"
-            android:screenOrientation="user"
-            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|screenLayout|density|navigation|uiMode"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|navigation|uiMode"
             android:exported="true">
-            <meta-data android:name="android.app.lib_name" android:value="blender" />
+            <layout
+                android:defaultWidth="1280dp"
+                android:defaultHeight="800dp"
+                android:minWidth="640dp"
+                android:minHeight="420dp" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -155,6 +147,33 @@
                 <data android:scheme="content" android:host="media"
                     android:mimeType="*/*" android:pathPrefix="/external_primary/downloads" />
             </intent-filter>
+        </activity>
+
+        <!-- BlenderActivity extends NativeActivity; loads libblender.so and
+             bridges soft-keyboard IME text to native.
+
+             smallestScreenSize is included in configChanges and screenOrientation
+             is omitted so Android XR freeform panel resizing does not destroy and
+             recreate NativeActivity (which would start a second android_main).
+
+             launchMode="singleTask" is not cosmetic: this is a NativeActivity, and a
+             second instance in the same process would run ANativeActivity_onCreate
+             again, starting a second android_main and a second Blender init on top of
+             the first. It makes a tapped .blend arrive at onNewIntent in the running
+             instance instead. -->
+        <activity
+            android:name="org.blender.blender.BlenderActivity"
+            android:label="Blender"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|navigation|uiMode"
+            android:exported="true">
+            <meta-data android:name="android.app.lib_name" android:value="blender" />
+            <layout
+                android:defaultWidth="1280dp"
+                android:defaultHeight="800dp"
+                android:minWidth="640dp"
+                android:minHeight="420dp" />
         </activity>
     </application>
 </manifest>

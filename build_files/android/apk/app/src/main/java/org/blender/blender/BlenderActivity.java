@@ -7,7 +7,6 @@ package org.blender.blender;
 import android.app.NativeActivity;
 import android.content.Context;
 import android.content.Intent;
-import android.content.res.AssetManager;
 import android.database.Cursor;
 import android.hardware.input.InputManager;
 import android.net.Uri;
@@ -34,13 +33,10 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 
-import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 
 /**
  * NativeActivity subclass for Blender. Extracts the bundled runtime
@@ -58,15 +54,7 @@ public class BlenderActivity extends NativeActivity {
   }
 
   /* Must match GHOST_SystemPathsAndroid: <filesDir>/blender/<version>. */
-  private static final String VERSION = "5.3";
-  /* Only a fallback now, for a payload built before package.sh started emitting
-   * RUNTIME_REV. The real revision is a hash of the archive, so it changes by itself
-   * whenever the packaged runtime does -- a hand-bumped constant was silently
-   * forgotten, leaving edited Python scripts stranded in the APK while the device kept
-   * running the copy it unpacked months earlier. */
-  private static final String RUNTIME_REVISION = "py313-ui1-net3-pip-assets1";
-  private static final String RUNTIME_ZIP = "blender_runtime.zip";
-  private static final String RUNTIME_REV = "blender_runtime.rev";
+  private static final String VERSION = BlenderRuntimeExtractor.VERSION;
 
   private static final String TAG = "blender";
   /* Must match build_files/android/deps/build.sh and package.sh. */
@@ -108,6 +96,12 @@ public class BlenderActivity extends NativeActivity {
    * files access" screen once; it is a no-op after they grant it. */
   private void requestAllFilesAccess() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || Environment.isExternalStorageManager()) {
+      return;
+    }
+    if (BlenderRuntimeExtractor.isAndroidXrOrFreeform(this, this)) {
+      Log.i(TAG,
+          "Skipping automatic all-files-access Settings redirect on Android XR / freeform; "
+              + "grant MANAGE_EXTERNAL_STORAGE manually if opening files outside app storage.");
       return;
     }
     try {
@@ -322,6 +316,9 @@ public class BlenderActivity extends NativeActivity {
    * (the top File/Edit/… bar and the bottom timeline). Sticky immersive lets the
    * user swipe from an edge to reveal the bars temporarily. */
   private void enterImmersive() {
+    if (BlenderRuntimeExtractor.isAndroidXrOrFreeform(this, this)) {
+      return;
+    }
     View d = getWindow().getDecorView();
     d.setSystemUiVisibility(
         View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -336,8 +333,8 @@ public class BlenderActivity extends NativeActivity {
   public void onWindowFocusChanged(boolean hasFocus) {
     super.onWindowFocusChanged(hasFocus);
     /* Immersive mode is cleared when focus returns (e.g. after the soft keyboard
-     * or a system dialog); re-apply it. */
-    if (hasFocus) {
+     * or a system dialog); re-apply it on phones/tablets only. */
+    if (hasFocus && !BlenderRuntimeExtractor.isAndroidXrOrFreeform(this, this)) {
       enterImmersive();
     }
   }
@@ -488,65 +485,11 @@ public class BlenderActivity extends NativeActivity {
 
   /** Revision of the packaged runtime: a hash of the archive, written by package.sh. */
   private String runtimeRevision() {
-    try (InputStream is = getAssets().open(RUNTIME_REV)) {
-      ByteArrayOutputStream buf = new ByteArrayOutputStream();
-      byte[] chunk = new byte[64];
-      int n;
-      while ((n = is.read(chunk)) > 0) {
-        buf.write(chunk, 0, n);
-      }
-      String rev = buf.toString("UTF-8").trim();
-      if (!rev.isEmpty()) {
-        return rev;
-      }
-    }
-    catch (Exception ex) {
-      /* Payload predates the revision file; fall back to the constant. */
-    }
-    return RUNTIME_REVISION;
+    return BlenderRuntimeExtractor.runtimeRevision(this);
   }
 
   private void extractRuntimeIfNeeded() {
-    File root = new File(getFilesDir(), "blender/" + VERSION);
-    File marker = new File(root, ".installed-" + VERSION + "-" + runtimeRevision());
-    if (marker.exists()) {
-      return;
-    }
-    root.mkdirs();
-    /* Drop markers from earlier revisions, so what is on disk stays readable at a
-     * glance and they do not pile up one per build. */
-    File[] stale = root.listFiles((dir, name) -> name.startsWith(".installed-"));
-    if (stale != null) {
-      for (File old : stale) {
-        old.delete();
-      }
-    }
-    try (InputStream is = getAssets().open(RUNTIME_ZIP, AssetManager.ACCESS_STREAMING);
-         ZipInputStream zis = new ZipInputStream(is)) {
-      ZipEntry e;
-      byte[] buf = new byte[65536];
-      while ((e = zis.getNextEntry()) != null) {
-        File out = new File(root, e.getName());
-        if (e.isDirectory()) {
-          out.mkdirs();
-          continue;
-        }
-        File parent = out.getParentFile();
-        if (parent != null) {
-          parent.mkdirs();
-        }
-        try (OutputStream os = new FileOutputStream(out)) {
-          int n;
-          while ((n = zis.read(buf)) > 0) {
-            os.write(buf, 0, n);
-          }
-        }
-      }
-      marker.createNewFile();
-    }
-    catch (Exception ex) {
-      throw new RuntimeException("Failed to extract Blender runtime", ex);
-    }
+    BlenderRuntimeExtractor.extractIfNeeded(this, null);
   }
 
   /* Called from native (GHOST_android_open_url).

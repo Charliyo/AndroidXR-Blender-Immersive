@@ -13,6 +13,7 @@
 #include "GHOST_SystemAndroid.hh"
 
 #include <android/log.h>
+#include <android/native_window.h>
 #include <android_native_app_glue.h>
 #include <cstdio>
 #include <cstdlib>
@@ -62,6 +63,8 @@ void WM_main_loop_body(bContext *C);
 
 static blender::bContext *g_context = nullptr;
 static bool g_blender_launched = false;
+static bool g_has_window = false;
+static bool g_app_active = false;
 
 namespace blender {
 /* Called by the creator once init finished, to hand the context to the loop. */
@@ -123,6 +126,16 @@ static std::vector<std::string> ghost_android_read_launch_args(android_app *app)
 static void on_app_cmd(android_app *app, int32_t cmd)
 {
   switch (cmd) {
+    case APP_CMD_START:
+    case APP_CMD_RESUME:
+      g_app_active = true;
+      break;
+
+    case APP_CMD_PAUSE:
+    case APP_CMD_STOP:
+      g_app_active = false;
+      break;
+
     case APP_CMD_GAINED_FOCUS:
       if (GHOST_ISystem::getSystem()) {
         android_system()->handleWindowFocus(true);
@@ -136,6 +149,23 @@ static void on_app_cmd(android_app *app, int32_t cmd)
       break;
 
     case APP_CMD_INIT_WINDOW:
+      if (app->window == nullptr) {
+        g_has_window = false;
+        break;
+      }
+      {
+        const int32_t win_width = ANativeWindow_getWidth(app->window);
+        const int32_t win_height = ANativeWindow_getHeight(app->window);
+        if (win_width <= 0 || win_height <= 0) {
+          __android_log_print(ANDROID_LOG_WARN,
+                              "blender",
+                              "[BlenderAndroid] APP_CMD_INIT_WINDOW reported %dx%d surface",
+                              win_width,
+                              win_height);
+        }
+      }
+      g_has_window = true;
+      g_app_active = true;
       if (!g_blender_launched) {
         /* Launch arguments come from blender_args.txt, whitespace separated, when that file
          * exists. A driver quirk on one device is diagnosed by toggling flags such as
@@ -202,6 +232,7 @@ static void on_app_cmd(android_app *app, int32_t cmd)
       }
       break;
     case APP_CMD_TERM_WINDOW:
+      g_has_window = false;
       if (GHOST_ISystem::getSystem()) {
         android_system()->handleNativeWindowTerm();
       }
@@ -275,12 +306,11 @@ extern "C" void android_main(struct android_app *app)
   while (!app->destroyRequested) {
     int events;
     android_poll_source *source;
-    /* Block until the window exists (and Blender is launched); afterwards never
-     * block, so we fall through to render every frame. `GHOST_android_launch`
-     * runs the whole init inside `source->process` and sets `g_context`
-     * mid-drain, so the timeout must be re-evaluated after each event rather
-     * than captured once — otherwise the loop blocks forever and never renders. */
-    int timeout = g_context ? 0 : -1;
+    /* Block while paused/stopped or without an active native window, so backgrounded
+     * or surface-less states do not spin the CPU/GPU. Re-evaluate after each event
+     * because GHOST_android_launch sets g_context inside source->process. */
+    bool can_render = (g_context != nullptr) && g_has_window && g_app_active;
+    int timeout = can_render ? 0 : -1;
     while (ALooper_pollOnce(timeout, nullptr, &events, (void **)&source) >= 0) {
       if (source) {
         source->process(app, source);
@@ -288,12 +318,11 @@ extern "C" void android_main(struct android_app *app)
       if (app->destroyRequested) {
         return;
       }
-      if (g_context) {
-        timeout = 0;
-      }
+      can_render = (g_context != nullptr) && g_has_window && g_app_active;
+      timeout = can_render ? 0 : -1;
     }
 
-    if (g_context) {
+    if ((g_context != nullptr) && g_has_window && g_app_active) {
       blender::WM_main_loop_body(g_context);
     }
   }
