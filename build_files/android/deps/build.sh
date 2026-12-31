@@ -366,7 +366,7 @@ build_minizipng() {
   local src; src="$(extract "minizip-ng-$v.tar.gz" minizipng)"
   cmake_install "$src" minizipng \
     -DMZ_FETCH_LIBS=OFF -DMZ_LIBCOMP=OFF -DMZ_PKCRYPT=OFF -DMZ_WZAES=OFF \
-    -DMZ_OPENSSL=OFF -DMZ_SIGNING=OFF -DMZ_LZMA=OFF -DMZ_ZSTD=OFF \
+    -DMZ_OPENSSL=OFF -DMZ_SIGNING=OFF -DMZ_PPMD=OFF -DMZ_LZMA=OFF -DMZ_ZSTD=OFF \
     -DMZ_BZIP2=OFF -DMZ_ICONV=OFF
 }
 
