@@ -26,13 +26,27 @@ All C++ changes are strictly guarded under `#ifdef __ANDROID__` so desktop build
    - *Cause:* `GHOST_ContextVK` stored raw `ANativeWindow*` pointers without `ANativeWindow_acquire`/`release`, did not defer surface creation on `0x0` surfaces, and called `vkWaitForFences` / `vkAcquireNextImageKHR` with `UINT64_MAX` (plus an unbounded `VK_ERROR_OUT_OF_DATE_KHR` loop).
    - *Fix:* Acquired/released `native_window_` and a separate `surface_native_window_` across the constructor, `initializeDrawingContext()`, `setAndroidNativeWindow()`, `applyAndroidSurfaceChange()`, and `~GHOST_ContextVK()` (releasing after `vkDestroySurfaceKHR`). Deferred surface creation when width or height `<= 0`. On Android, bounded `vkWaitForFences` to 500 ms and `vkAcquireNextImageKHR` to 100 ms (max 2 out-of-date retries), skipping the frame safely via `swapchain_acquire_skipped_` in `swapBufferRelease()`, flagging `android_surface_dirty_` on `VK_ERROR_SURFACE_LOST_KHR`, and clearing `swapchain_` (without `destroySwapchain()` / `frame_data_.clear()`) on `VK_ERROR_DEVICE_LOST`.
 
-6. **Triple-buffered `MAILBOX` contention on Android XR**
-   - *Cause:* Devices with >= 6 GiB RAM selected `VK_PRESENT_MODE_MAILBOX_KHR`, allocating an extra full-screen swapchain image and contending with spatial compositing.
-   - *Fix:* Added `GHOST_android_is_xr_device()` (override: `debug.blender.xr`) and `GHOST_android_prefer_fifo_present()` (override: `debug.blender.force_fifo`) in `GHOST_AndroidMemoryTier.hh`, and switched `selectPresentMode()` to use `GHOST_android_prefer_fifo_present()`.
+6. **Triple-buffered `MAILBOX` contention & `frame_data_` overflow on Android XR**
+   - *Cause:* Devices with >= 6 GiB RAM selected `VK_PRESENT_MODE_MAILBOX_KHR`, allocating an extra full-screen swapchain image and contending with spatial compositing. On XREAL Aura (`SXR2330P` / Adreno / 16 GiB RAM), `MAILBOX` also returned `acquired=7` swapchain images, exceeding `frame_data_.reserve(6)`.
+   - *Fix:* Added `GHOST_android_is_xr_device()` (override: `debug.blender.xr`) and `GHOST_android_prefer_fifo_present()` (override: `debug.blender.force_fifo`) in `GHOST_AndroidMemoryTier.hh`, switched `selectPresentMode()` to use `GHOST_android_prefer_fifo_present()`, reserved `16` slots in `frame_data_` on Android, and grew `frame_data_` capacity dynamically in `recreateSwapchain()` if `actual_image_count > frame_data_.capacity()`.
 
-## Rebuilding on Linux / WSL2
+## Verified XREAL Aura A/B Test Results (2026-12-31)
 
-These fixes include native C++ changes under `intern/ghost/intern/` that require a Linux/WSL2 Android NDK build (they cannot be compiled into `libblender.so` on stock Windows without WSL2/Linux):
+Tested on **XREAL Aura** (`axrpuck`, Android 14 / SDK 34, `SXR2330P` / Adreno, 16 GiB RAM) using the `5.3.1-xr1` Java-repackaged APK:
+
+| Test | Runtime Overrides | Swapchain | Result |
+| --- | --- | --- | --- |
+| **Test A** | `debug.blender.lowmem=1`, `debug.blender.renderdiv=1` | `VK_PRESENT_MODE_FIFO_KHR` (`requested=3 acquired=4 min=3`) | **Pass:** Crisp `1704×1065` Home Space panel, `~14.8%` CPU (`630M` RES), touch tap/swipe worked, `userpref.blend` saved, **0 ANRs / 0 crashes**. |
+| **Test C** | `debug.blender.lowmem=0`, `debug.blender.renderdiv=1` | `VK_PRESENT_MODE_MAILBOX_KHR` (`requested=4 acquired=6`, then `requested=5 acquired=7 min=5`) | **ANR in 8s (`2026-12-31 09:30:20`):** Identical stack to `2026-12-30 20:23:27`: `GHOST_ContextVK::swapBufferRelease -> vulkan::driver::QueuePresentKHR -> android::BufferQueueProducer::queueBuffer -> android::Fence::waitForever`. |
+
+Note: `debug.blender.lowmem` and `debug.blender.renderdiv` are non-persistent until `libblender.so` is rebuilt with these C++ fixes.
+
+## Rebuilding via GitHub Actions or Linux / WSL2
+
+These fixes include native C++ changes under `intern/ghost/intern/` that require a Linux/WSL2 Android NDK build:
+
+- **GitHub Actions:** Run the manual workflow **Build Android APK** (`.github/workflows/android-apk.yml`) with `profile: lite` (fits on `ubuntu-latest` after disk cleanup) or `profile: full` (use a self-hosted / large runner with >= 90 GB free disk).
+- **Local Linux / WSL2:**
 
 ```bash
 python3 build_files/android/build.py full --repackage

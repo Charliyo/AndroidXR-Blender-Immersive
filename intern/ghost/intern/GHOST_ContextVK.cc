@@ -1007,7 +1007,12 @@ GHOST_ContextVK::GHOST_ContextVK(const GHOST_ContextParams &context_params,
       render_frame_(0),
       use_hdr_swapchain_(false)
 {
+#ifdef __ANDROID__
+  /* Android XR compositors can hand back 7+ swapchain images (seen on XREAL Aura under MAILBOX). */
+  frame_data_.reserve(16);
+#else
   frame_data_.reserve(6);
+#endif
 #ifdef __ANDROID__
   if (native_window_ != nullptr) {
     ANativeWindow_acquire(native_window_);
@@ -1902,7 +1907,13 @@ GHOST_TSuccess GHOST_ContextVK::recreateSwapchain(bool use_hdr_swapchain)
    * splitting the frame in flight and image specific data. */
   if (actual_image_count > frame_data_.size()) {
     CLOG_TRACE(&LOG, "Vulkan: Increasing frame data to %u frames", actual_image_count);
+#ifdef __ANDROID__
+    if (actual_image_count > frame_data_.capacity()) {
+      frame_data_.reserve(actual_image_count);
+    }
+#else
     assert(actual_image_count <= frame_data_.capacity());
+#endif
     frame_data_.resize(actual_image_count);
   }
   swapchain_images_.resize(actual_image_count);
