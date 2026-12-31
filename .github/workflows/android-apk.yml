@@ -1,0 +1,158 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "Android build profile (full requires >= 90 GB free disk)"
+        required: true
+        default: lite
+        type: choice
+        options:
+          - lite
+          - full
+      debuggable:
+        description: "Build APK with android:debuggable=true"
+        required: false
+        default: false
+        type: boolean
+
+env:
+  BUILD_BASE: ${{ github.workspace }}/../blender_build_android
+  ANDROID_HOME: /opt/android-sdk
+  ANDROID_NDK_VERSION: 28.2.13676358
+  JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+  ANDROID_HOST_CC: gcc-14
+  ANDROID_HOST_CXX: g++-14
+
+jobs:
+  build-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Free disk space on runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /usr/local/lib/android \
+            /opt/ghc \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/share/swift || true
+          df -h
+          FREE_GB=$(df -BG / | awk 'NR==2 {gsub(/G/,"",$4); print $4}')
+          echo "Free root disk: ${FREE_GB} GB"
+          if [ "${{ inputs.profile }}" = "full" ] && [ "$FREE_GB" -lt 90 ]; then
+            echo "::error::The 'full' profile requires >= 90 GB free disk (found ${FREE_GB} GB). Use a large/self-hosted runner or select 'lite'."
+            exit 1
+          fi
+
+      - name: Install Linux build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc-14 g++-14 cmake ninja-build meson pkgconf patchelf \
+            nasm yasm autoconf automake libtool libtool-bin bison flex gperf texinfo \
+            curl wget git git-lfs zip unzip xz-utils bzip2 rsync file \
+            openjdk-17-jdk python3 python3-pip python3-venv python3-setuptools \
+            libssl-dev zlib1g-dev libffi-dev libsqlite3-dev libbz2-dev liblzma-dev \
+            libreadline-dev libncurses-dev uuid-dev tk-dev
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          lfs: true
+
+      - name: Initialize Linux host libraries submodule
+        shell: bash
+        run: |
+          git config core.fileMode false
+          git config core.autocrlf input
+          git submodule update --init lib/linux_x64
+
+      - name: Cache Android SDK & NDK
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: /opt/android-sdk
+          key: android-sdk-${{ runner.os }}-ndk-${{ env.ANDROID_NDK_VERSION }}-bt35.0.1-api35
+
+      - name: Install Android SDK & NDK
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p "$ANDROID_HOME/cmdline-tools"
+          sudo chown -R "$USER:$USER" "$ANDROID_HOME"
+          curl -sL --retry 3 -o /tmp/cmdline-tools.zip \
+            https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-x
+          mv /tmp/cmdline-tools-x/cmdline-tools "$ANDROID_HOME/cmdline-tools/latest"
+          rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools-x
+          SM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SM" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          "$SM" --sdk_root="$ANDROID_HOME" \
+            "ndk;${ANDROID_NDK_VERSION}" \
+            "platform-tools" \
+            "build-tools;35.0.1" \
+            "platforms;android-35"
+
+      - name: Cache cross-compiled Android dependencies & host Python 3.13
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.BUILD_BASE }}/lib/android_arm64
+            ${{ env.BUILD_BASE }}/android_deps_build/work/python-host-install
+          key: android-deps-${{ inputs.profile }}-${{ hashFiles('build_files/android/deps/build.sh', 'build_files/build_environment/cmake/versions.cmake') }}
+
+      - name: Build cross-compiled Android dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.profile }}" = "full" ]; then
+            bash build_files/android/deps/build.sh all
+          elif [ ! -d "$BUILD_BASE/lib/android_arm64/python" ] || [ ! -x "$BUILD_BASE/android_deps_build/work/python-host-install/bin/python3.13" ]; then
+            bash build_files/android/deps/build.sh \
+              zlib zstd deflate imath fmt tbb openexr png pugixml jpeg brotli ktx \
+              freetype harfbuzz webp tiff openjpeg expat yamlcpp pystring minizipng \
+              opencolorio robinmap openimageio sqlite libffi openssl lzma bzip2 python \
+              eigen sse2neon fribidi vulkan_headers meshoptimizer shaderc certifi pip \
+              remote_asset_python_deps
+          else
+            echo "Restored lite dependency cache."
+          fi
+
+      - name: Build Blender Android APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$BUILD_BASE/android_deps_build/work/python-host-install/bin:$PATH"
+          export BLENDER_ANDROID_CONFIG="${{ inputs.profile }}"
+          if [ "${{ inputs.debuggable }}" = "true" ]; then
+            export BLENDER_ANDROID_DEBUGGABLE=1
+          fi
+          bash build_files/android/build_apk.sh "${{ inputs.profile }}"
+
+      - name: Compute APK SHA-256 and stage artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APK_PATH="$(ls "$BUILD_BASE"/android_apk_stage_${{ inputs.profile }}*/blender-*.apk | head -1)"
+          cp "$APK_PATH" dist/
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-android-${{ inputs.profile }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
