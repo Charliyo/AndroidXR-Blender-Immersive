@@ -63,9 +63,20 @@ cmake -S . -B "$BUILD" -G Ninja \
   -DANDROID_ABI="$ANDROID_ABI" -DANDROID_PLATFORM="android-$ANDROID_API" \
   -DBUILD_BASE="$BUILD_BASE" -DCMAKE_BUILD_TYPE=Release \
   -DBLENDER_ANDROID_CONFIG="$CONFIG"
-# The glTF add-on dlopens the meshopt bridge at run time, so it is not a
-# dependency of the blender target and would never be built otherwise.
-ninja -C "$BUILD" blender bf_intern_meshopt_bridge bf_intern_draco_bridge
+# Only build glTF bridge targets whose WITH_* toggle is enabled in this profile,
+# preventing ninja failures when WITH_DRACO is OFF while ensuring KTX is built.
+NINJA_TARGETS=(blender)
+if grep -q '^WITH_MESHOPTIMIZER:BOOL=ON$' "$BUILD/CMakeCache.txt"; then
+  NINJA_TARGETS+=(bf_intern_meshopt_bridge)
+fi
+if grep -q '^WITH_DRACO:BOOL=ON$' "$BUILD/CMakeCache.txt"; then
+  NINJA_TARGETS+=(bf_intern_draco_bridge)
+fi
+if grep -q '^WITH_KTX:BOOL=ON$' "$BUILD/CMakeCache.txt"; then
+  NINJA_TARGETS+=(bf_intern_ktx_bridge)
+fi
+echo "[build_apk] ninja targets: ${NINJA_TARGETS[*]}"
+ninja -C "$BUILD" "${NINJA_TARGETS[@]}"
 
 echo "=== [$CONFIG] package APK ==="
 BLENDER_ANDROID_CONFIG="$CONFIG" BUILD="$BUILD" bash "$SCRIPT_DIR/apk/package.sh"

@@ -20,7 +20,7 @@ on:
 
 env:
   BUILD_BASE: ${{ github.workspace }}/../blender_build_android
-  ANDROID_HOME: /opt/android-sdk
+  ANDROID_HOME: /home/runner/android-sdk
   ANDROID_NDK_VERSION: 28.2.13676358
   JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
   ANDROID_HOST_CC: gcc-14
@@ -70,18 +70,31 @@ jobs:
           fetch-depth: 1
           lfs: true
 
-      - name: Initialize Linux host libraries submodule
+      - name: Cache Linux host libraries (lib/linux_x64)
+        id: cache-linux-libs
+        uses: actions/cache@v4
+        with:
+          path: lib/linux_x64
+          key: blender-lib-linux-x64-v5.3
+
+      - name: Fetch Linux host libraries (lib/linux_x64)
+        if: steps.cache-linux-libs.outputs.cache-hit != 'true'
         shell: bash
         run: |
+          set -euo pipefail
           git config core.fileMode false
           git config core.autocrlf input
-          git submodule update --init lib/linux_x64
+          if [ ! -d lib/linux_x64/.git ]; then
+            rm -rf lib/linux_x64
+            git clone --depth 1 --branch blender-v5.3-release \
+              https://projects.blender.org/blender/lib-linux_x64.git lib/linux_x64
+          fi
 
       - name: Cache Android SDK & NDK
         id: cache-sdk
         uses: actions/cache@v4
         with:
-          path: /opt/android-sdk
+          path: /home/runner/android-sdk
           key: android-sdk-${{ runner.os }}-ndk-${{ env.ANDROID_NDK_VERSION }}-bt35.0.1-api35
 
       - name: Install Android SDK & NDK
@@ -89,8 +102,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo mkdir -p "$ANDROID_HOME/cmdline-tools"
-          sudo chown -R "$USER:$USER" "$ANDROID_HOME"
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
           curl -sL --retry 3 -o /tmp/cmdline-tools.zip \
             https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
           unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-x
@@ -130,6 +142,17 @@ jobs:
           else
             echo "Restored ${{ inputs.profile }} dependency cache."
           fi
+
+      - name: Reclaim dependency build disk space
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$BUILD_BASE/android_deps_build/downloads"
+          if [ -d "$BUILD_BASE/android_deps_build/work" ]; then
+            find "$BUILD_BASE/android_deps_build/work" -mindepth 1 -maxdepth 1 \
+              ! -name 'python-host-install' -exec rm -rf {} +
+          fi
+          df -h
 
       - name: Build Blender Android APK
         shell: bash
