@@ -20,6 +20,7 @@ if(NOT EXISTS "${LIBDIR}")
   message(FATAL_ERROR "Android LIBDIR not found: ${LIBDIR}\n"
     "Build dependencies first: build_files/android/deps/build.sh")
 endif()
+get_filename_component(LIBDIR "${LIBDIR}" REALPATH)
 message(STATUS "Android LIBDIR = ${LIBDIR}")
 
 # Feature set: -DBLENDER_ANDROID_CONFIG=lite|full (or env), default full. Must be

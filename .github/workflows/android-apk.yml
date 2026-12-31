@@ -19,7 +19,7 @@ on:
         type: boolean
 
 env:
-  BUILD_BASE: ${{ github.workspace }}/../blender_build_android
+  BUILD_BASE: /home/runner/blender_build_android
   ANDROID_HOME: /home/runner/android-sdk
   ANDROID_SDK_ROOT: /home/runner/android-sdk
   ANDROID_NDK_VERSION: 28.2.13676358
@@ -202,6 +202,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          ls -la "$BUILD_BASE/lib/android_arm64/jpeg/lib"
+          if [ "${{ inputs.profile }}" = "xr_immersive" ]; then
+            ls -la "$BUILD_BASE/lib/android_arm64/openxr/lib" "$BUILD_BASE/lib/android_arm64/openxr/include/openxr"
+          fi
           export PATH="$BUILD_BASE/android_deps_build/work/python-host-install/bin:$PATH"
           export BLENDER_ANDROID_CONFIG="${{ inputs.profile }}"
           if [ "${{ inputs.profile }}" = "xr_immersive" ]; then
