@@ -21,11 +21,13 @@ android {
   ndkVersion '28.2.13676358'
 
   defaultConfig {
-    applicationId 'org.blender.blender'
+    // Keep namespace 'org.blender.blender' so JNI entry points stay unchanged,
+    // while applicationId installs side-by-side next to the flat panel app.
+    applicationId 'org.blender.blender.xr'
     minSdk 31
     targetSdk 34
-    versionCode 5030102
-    versionName '5.3.1-xr1'
+    versionCode 5030200
+    versionName '5.3.1-xr-immersive0'
     ndk { abiFilters 'arm64-v8a' }
   }
 

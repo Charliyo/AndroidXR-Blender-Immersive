@@ -6,9 +6,10 @@ on:
       profile:
         description: "Android build profile (full requires >= 90 GB free disk)"
         required: true
-        default: lite
+        default: xr_immersive
         type: choice
         options:
+          - xr_immersive
           - lite
           - full
       debuggable:
@@ -119,14 +120,15 @@ jobs:
           if [ "${{ inputs.profile }}" = "full" ]; then
             bash build_files/android/deps/build.sh all
           elif [ ! -d "$BUILD_BASE/lib/android_arm64/python" ] || [ ! -x "$BUILD_BASE/android_deps_build/work/python-host-install/bin/python3.13" ]; then
-            bash build_files/android/deps/build.sh \
-              zlib zstd deflate imath fmt tbb openexr png pugixml jpeg brotli ktx \
-              freetype harfbuzz webp tiff openjpeg expat yamlcpp pystring minizipng \
-              opencolorio robinmap openimageio sqlite libffi openssl lzma bzip2 python \
-              eigen sse2neon fribidi vulkan_headers meshoptimizer shaderc certifi pip \
-              remote_asset_python_deps
+            DEPS="zlib zstd deflate imath fmt tbb openexr png pugixml jpeg brotli ktx freetype harfbuzz webp tiff openjpeg expat yamlcpp pystring minizipng opencolorio robinmap openimageio sqlite libffi openssl lzma bzip2 python eigen sse2neon fribidi vulkan_headers meshoptimizer shaderc certifi pip remote_asset_python_deps"
+            if [ "${{ inputs.profile }}" = "xr_immersive" ]; then
+              DEPS="$DEPS openxr_loader"
+            fi
+            bash build_files/android/deps/build.sh $DEPS
+          elif [ "${{ inputs.profile }}" = "xr_immersive" ] && [ ! -d "$BUILD_BASE/lib/android_arm64/openxr" ]; then
+            bash build_files/android/deps/build.sh openxr_loader
           else
-            echo "Restored lite dependency cache."
+            echo "Restored ${{ inputs.profile }} dependency cache."
           fi
 
       - name: Build Blender Android APK
@@ -135,6 +137,9 @@ jobs:
           set -euo pipefail
           export PATH="$BUILD_BASE/android_deps_build/work/python-host-install/bin:$PATH"
           export BLENDER_ANDROID_CONFIG="${{ inputs.profile }}"
+          if [ "${{ inputs.profile }}" = "xr_immersive" ]; then
+            export BLENDER_ANDROID_APPLICATION_ID="org.blender.blender.xr"
+          fi
           if [ "${{ inputs.debuggable }}" = "true" ]; then
             export BLENDER_ANDROID_DEBUGGABLE=1
           fi

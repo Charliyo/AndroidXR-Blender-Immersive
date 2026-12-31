@@ -3,12 +3,15 @@
      SPDX-License-Identifier: GPL-2.0-or-later -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.blender.blender"
-    android:versionCode="5030102"
-    android:versionName="5.3.1-xr1">
+    android:versionCode="5030200"
+    android:versionName="5.3.1-xr-immersive0">
 
     <!-- Vulkan is used at runtime; not required so it installs on emulators too. -->
     <uses-feature android:name="android.hardware.vulkan.version"
         android:version="0x400000" android:required="false" />
+    <!-- OpenXR & hand-tracking capabilities for room-scale Android XR mode. -->
+    <uses-feature android:name="android.software.xr.api.openxr" android:required="false" />
+    <uses-feature android:name="android.hardware.xr.input.hand_tracking" android:required="false" />
     <!-- Extension repositories, the "Get Extensions" browser and any script that
          fetches a URL all go through Python's urllib. Without this the socket
          call fails with EPERM before a connection is ever attempted. -->
@@ -21,9 +24,12 @@
     <!-- Blender reads and writes .blend files and their assets by path, so it needs
          access to shared storage rather than the scoped, app-private sandbox. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <!-- Android XR room-scale permissions (requested at runtime when needed). -->
+    <uses-permission android:name="android.permission.HAND_TRACKING" />
+    <uses-permission android:name="android.permission.SCENE_UNDERSTANDING_COARSE" />
 
     <application
-        android:label="Blender"
+        android:label="Blender XR"
         android:icon="@drawable/ic_launcher"
         android:theme="@style/Theme.Blender"
         android:hasCode="true"
@@ -31,12 +37,20 @@
         android:extractNativeLibs="true"
         android:largeHeap="true">
 
+        <uses-native-library android:name="libopenxr.google.so" android:required="false" />
+        <property
+            android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE"
+            android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED" />
+        <property
+            android:name="android.window.PROPERTY_XR_BOUNDARY_TYPE_RECOMMENDED"
+            android:value="XR_BOUNDARY_TYPE_LARGE" />
+
         <!-- BlenderBootstrapActivity is the lightweight launcher entry point.
              It extracts blender_runtime.zip on a background thread before loading
              libblender.so so Android XR does not ANR on first launch. -->
         <activity
             android:name="org.blender.blender.BlenderBootstrapActivity"
-            android:label="Blender"
+            android:label="Blender XR"
             android:launchMode="singleTask"
             android:resizeableActivity="true"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|navigation|uiMode"
@@ -49,6 +63,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
             </intent-filter>
 
             <!-- "Open with Blender" for a .blend tapped in a file manager.
@@ -163,7 +178,7 @@
              instance instead. -->
         <activity
             android:name="org.blender.blender.BlenderActivity"
-            android:label="Blender"
+            android:label="Blender XR"
             android:launchMode="singleTask"
             android:resizeableActivity="true"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|density|navigation|uiMode"

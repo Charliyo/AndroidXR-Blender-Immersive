@@ -4,14 +4,17 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Build a full Android APK for a given config, end to end:
-#   build_files/android/build_apk.sh [lite|full]
+#   build_files/android/build_apk.sh [lite|full|xr_immersive]
 #
 # Steps: host codegen tools (config-matched) -> cross-compile libblender.so ->
 # package APK. Deps must already be built (build_files/android/deps/build.sh).
 
 set -euo pipefail
 CONFIG="${1:-full}"
-case "$CONFIG" in lite|full) ;; *) echo "usage: $0 [lite|full]" >&2; exit 1;; esac
+case "$CONFIG" in lite|full|xr_immersive) ;; *) echo "usage: $0 [lite|full|xr_immersive]" >&2; exit 1;; esac
+if [ "$CONFIG" = "xr_immersive" ]; then
+  export BLENDER_ANDROID_APPLICATION_ID="${BLENDER_ANDROID_APPLICATION_ID:-org.blender.blender.xr}"
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"

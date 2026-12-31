@@ -1395,6 +1395,21 @@ build_openpgl() {
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON
 }
 
+# Khronos OpenXR loader for Android XR (arm64).
+# Requires xrInitializeLoaderKHR at runtime on Android (handled in GHOST_XrContext.cc).
+build_openxr_loader() {
+  local v; v="$(dep_version XR_OPENXR_SDK_VERSION)"
+  fetch "OpenXR-SDK-$v.tar.gz" \
+    "https://github.com/KhronosGroup/OpenXR-SDK/archive/release-$v.tar.gz"
+  local src; src="$(extract "OpenXR-SDK-$v.tar.gz" openxr-sdk)"
+  cmake_install "$src" openxr \
+    -DBUILD_LOADER=ON \
+    -DDYNAMIC_LOADER=ON \
+    -DBUILD_TESTS=OFF \
+    -DBUILD_CONFORMANCE_TESTS=OFF \
+    -DBUILD_WITH_SYSTEM_JSONCPP=OFF
+}
+
 # Where a dependency lands, when that differs from its name. Without this the
 # skip check never matches and the package is rebuilt on every run.
 dep_install_dir() {
@@ -1403,6 +1418,7 @@ dep_install_dir() {
     certifi)        echo "$LIBDIR/python/lib/python3.13/site-packages/certifi" ;;
     pip)            echo "$LIBDIR/python/lib/python3.13/site-packages/pip" ;;
     vulkan_headers) echo "$LIBDIR/vulkan" ;;
+    openxr_loader)  echo "$LIBDIR/openxr" ;;
     ispc)           echo "$HOST_TOOLS_DIR/ispc" ;;
     oidn)           echo "$LIBDIR/openimagedenoise" ;;
     *)              echo "$LIBDIR/$1" ;;

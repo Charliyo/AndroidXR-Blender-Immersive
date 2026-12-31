@@ -262,6 +262,12 @@ if(WITH_VULKAN_BACKEND)
   find_package_wrapper(ShaderC REQUIRED)
 endif()
 
+if(WITH_XR_OPENXR)
+  set(XR_OPENXR_SDK_ROOT_DIR ${LIBDIR}/openxr)
+  find_package_wrapper(XR_OpenXR_SDK)
+  set_and_warn_library_found("OpenXR-SDK" XR_OPENXR_SDK_FOUND WITH_XR_OPENXR)
+endif()
+
 if(WITH_EMBREE)
   find_package(Embree 4.0.0 REQUIRED)
 endif()

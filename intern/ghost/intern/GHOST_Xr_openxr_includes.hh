@@ -16,6 +16,12 @@
 #ifdef XR_USE_PLATFORM_WIN32
 #  include <windows.h>
 #endif
+#ifdef XR_USE_PLATFORM_ANDROID
+#  include <jni.h>
+#  ifdef XR_USE_GRAPHICS_API_VULKAN
+#    include <vulkan/vulkan.h>
+#  endif
+#endif
 
 /* Graphics headers */
 #ifdef XR_USE_GRAPHICS_API_D3D10

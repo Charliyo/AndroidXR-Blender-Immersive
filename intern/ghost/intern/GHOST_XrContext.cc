@@ -25,6 +25,11 @@
 
 #include "GHOST_XrContext.hh"
 
+#ifdef __ANDROID__
+#  include "GHOST_SystemAndroid.hh"
+#  include <android_native_app_glue.h>
+#endif
+
 struct OpenXRInstanceData {
   XrInstance instance = XR_NULL_HANDLE;
   XrInstanceProperties instance_properties = {};
@@ -75,6 +80,35 @@ GHOST_XrContext::~GHOST_XrContext()
 
 void GHOST_XrContext::initialize(const GHOST_XrContextCreateInfo *create_info)
 {
+#ifdef __ANDROID__
+  static bool android_loader_initialized = false;
+  if (!android_loader_initialized) {
+    android_app *app = GHOST_SystemAndroid::getAndroidApp();
+    if (app == nullptr || app->activity == nullptr || app->activity->vm == nullptr ||
+        app->activity->clazz == nullptr)
+    {
+      throw GHOST_XrException(
+          "Failed to initialize Android OpenXR loader: android_app activity is unavailable.");
+    }
+    PFN_xrInitializeLoaderKHR xrInitializeLoaderKHR_fn = nullptr;
+    CHECK_XR(xrGetInstanceProcAddr(
+                 XR_NULL_HANDLE,
+                 "xrInitializeLoaderKHR",
+                 reinterpret_cast<PFN_xrVoidFunction *>(&xrInitializeLoaderKHR_fn)),
+             "Failed to query xrInitializeLoaderKHR on Android.");
+    if (xrInitializeLoaderKHR_fn == nullptr) {
+      throw GHOST_XrException("xrInitializeLoaderKHR function pointer is null on Android.");
+    }
+    XrLoaderInitInfoAndroidKHR loader_info = {XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR};
+    loader_info.applicationVM = app->activity->vm;
+    loader_info.applicationContext = app->activity->clazz;
+    CHECK_XR(xrInitializeLoaderKHR_fn(
+                 reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR *>(&loader_info)),
+             "xrInitializeLoaderKHR failed on Android.");
+    android_loader_initialized = true;
+  }
+#endif
+
   initApiLayers();
   initExtensions();
   printSDKVersion();
@@ -118,6 +152,21 @@ void GHOST_XrContext::createOpenXRInstance(
   create_info.enabledExtensionCount = enabled_extensions_.size();
   create_info.enabledExtensionNames = enabled_extensions_.data();
   printExtensionsAndAPILayersToEnable();
+
+#ifdef __ANDROID__
+  android_app *app = GHOST_SystemAndroid::getAndroidApp();
+  if (app == nullptr || app->activity == nullptr || app->activity->vm == nullptr ||
+      app->activity->clazz == nullptr)
+  {
+    throw GHOST_XrException(
+        "Failed to create Android OpenXR instance: android_app activity is unavailable.");
+  }
+  XrInstanceCreateInfoAndroidKHR android_create_info = {
+      XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
+  android_create_info.applicationVM = app->activity->vm;
+  android_create_info.applicationActivity = app->activity->clazz;
+  create_info.next = &android_create_info;
+#endif
 
   CHECK_XR(xrCreateInstance(&create_info, &oxr_->instance),
            "Failed to create OpenXR instance, check active OpenXR runtime.");
@@ -479,6 +528,16 @@ void GHOST_XrContext::getExtensionsToEnable(
 
   /* Multi-vendor local floor extension. */
   try_ext.push_back(XR_EXT_LOCAL_FLOOR_EXTENSION_NAME);
+
+#ifdef __ANDROID__
+  r_ext_names.push_back(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME);
+#  ifdef XR_EXT_HAND_TRACKING_EXTENSION_NAME
+  try_ext.push_back(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
+#  endif
+#  ifdef XR_ANDROID_PASSTHROUGH_CAMERA_STATE_EXTENSION_NAME
+  try_ext.push_back(XR_ANDROID_PASSTHROUGH_CAMERA_STATE_EXTENSION_NAME);
+#  endif
+#endif
 
   r_ext_names.reserve(try_ext.size() + graphics_binding_types.size());
 
