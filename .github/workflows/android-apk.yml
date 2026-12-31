@@ -21,7 +21,10 @@ on:
 env:
   BUILD_BASE: ${{ github.workspace }}/../blender_build_android
   ANDROID_HOME: /home/runner/android-sdk
+  ANDROID_SDK_ROOT: /home/runner/android-sdk
   ANDROID_NDK_VERSION: 28.2.13676358
+  ANDROID_NDK_ROOT: /home/runner/android-sdk/ndk/28.2.13676358
+  ANDROID_NDK_HOME: /home/runner/android-sdk/ndk/28.2.13676358
   JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
   ANDROID_HOST_CC: gcc-14
   ANDROID_HOST_CXX: g++-14
@@ -70,9 +73,9 @@ jobs:
           fetch-depth: 1
           lfs: true
 
-      - name: Cache Linux host libraries (lib/linux_x64)
+      - name: Restore Linux host libraries cache (lib/linux_x64)
         id: cache-linux-libs
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: lib/linux_x64
           key: blender-lib-linux-x64-v5.3
@@ -90,9 +93,16 @@ jobs:
               https://projects.blender.org/blender/lib-linux_x64.git lib/linux_x64
           fi
 
-      - name: Cache Android SDK & NDK
+      - name: Save Linux host libraries cache (lib/linux_x64)
+        if: steps.cache-linux-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: lib/linux_x64
+          key: blender-lib-linux-x64-v5.3
+
+      - name: Restore Android SDK & NDK cache
         id: cache-sdk
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: /home/runner/android-sdk
           key: android-sdk-${{ runner.os }}-ndk-${{ env.ANDROID_NDK_VERSION }}-bt35.0.1-api35
@@ -116,9 +126,16 @@ jobs:
             "build-tools;35.0.1" \
             "platforms;android-35"
 
-      - name: Cache cross-compiled Android dependencies & host Python 3.13
+      - name: Save Android SDK & NDK cache
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/android-sdk
+          key: android-sdk-${{ runner.os }}-ndk-${{ env.ANDROID_NDK_VERSION }}-bt35.0.1-api35
+
+      - name: Restore cross-compiled Android dependencies cache
         id: cache-deps
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: |
             ${{ env.BUILD_BASE }}/lib/android_arm64
@@ -129,6 +146,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          which ninja
+          which cmake
+          ls -la "$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake"
           if [ "${{ inputs.profile }}" = "full" ]; then
             bash build_files/android/deps/build.sh all
           elif [ ! -d "$BUILD_BASE/lib/android_arm64/python" ] || [ ! -x "$BUILD_BASE/android_deps_build/work/python-host-install/bin/python3.13" ]; then
@@ -142,6 +162,26 @@ jobs:
           else
             echo "Restored ${{ inputs.profile }} dependency cache."
           fi
+
+      - name: Check if dependency prefix has output
+        if: always()
+        id: check-deps-dir
+        shell: bash
+        run: |
+          if [ -d "$BUILD_BASE/lib/android_arm64" ] && [ -n "$(ls -A "$BUILD_BASE/lib/android_arm64" 2>/dev/null)" ]; then
+            echo "has_deps=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_deps=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Save cross-compiled Android dependencies cache
+        if: always() && steps.cache-deps.outputs.cache-hit != 'true' && steps.check-deps-dir.outputs.has_deps == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ env.BUILD_BASE }}/lib/android_arm64
+            ${{ env.BUILD_BASE }}/android_deps_build/work/python-host-install
+          key: android-deps-${{ inputs.profile }}-${{ hashFiles('build_files/android/deps/build.sh', 'build_files/build_environment/cmake/versions.cmake') }}
 
       - name: Reclaim dependency build disk space
         shell: bash

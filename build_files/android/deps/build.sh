@@ -1405,6 +1405,7 @@ build_openxr_loader() {
   cmake_install "$src" openxr \
     -DBUILD_LOADER=ON \
     -DDYNAMIC_LOADER=ON \
+    -DINSTALL_TO_ARCHITECTURE_PREFIXES=OFF \
     -DBUILD_TESTS=OFF \
     -DBUILD_CONFORMANCE_TESTS=OFF \
     -DBUILD_WITH_SYSTEM_JSONCPP=OFF
